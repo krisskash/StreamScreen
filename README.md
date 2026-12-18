@@ -44,4 +44,8 @@ by Matthieu Houdebine and contributors (see AUTHORS). The display protocol and t
 screen's behaviour come from that project; thank you.
 
 Licensed under GPL-3.0-or-later like the original; see LICENSE and COPYRIGHT.
-Roboto Mono and the icon keep their own licenses in `res/`.
+Roboto Mono keeps its own license in `res/fonts/`.
+
+Icon: *Monitor icon* by [Anu Rocks](https://freeicons.io/profile/730) on
+[freeicons.io](https://freeicons.io/regular-life-icons/monitor-icon-17865), licensed under
+[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) (see `res/icons/monitor-icon-17865/`).
