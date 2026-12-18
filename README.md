@@ -11,6 +11,13 @@ Livestream vitals and Twitch chat on a Turing Smart Screen 3.5" (rev A, 480x320)
 else comes from your local OBS. Viewer and follower counts are not shown because
 Twitch only provides them through its authenticated API.
 
+## Screenshots
+Rendered with sample data (names and numbers are made up); the layout is exactly what the 480x320 screen shows.
+
+| Live | Offline / waiting for OBS |
+|------|---------------------------|
+| ![Live](docs/screenshot-live.png) | ![Offline](docs/screenshot-offline.png) |
+
 ## Requirements
 Windows, Python 3.12, a Turing 3.5" rev A screen, and OBS with WebSocket enabled
 (Tools > WebSocket Server Settings, default port 4455).
