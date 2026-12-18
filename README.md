@@ -46,6 +46,12 @@ Without them those rows show chat stats instead.
 
 **Keep `streamscreen.ini` private.** It holds your secret in plain text (it is gitignored here).
 
+## Verify the download
+Release exes are built by GitHub Actions from the tagged source (`.github/workflows/release.yml`), not on a
+personal computer. Each release lists the file's SHA-256 (`Get-FileHash TwitchStreamScreen.exe -Algorithm SHA256`)
+and has a build attestation (`gh attestation verify TwitchStreamScreen.exe --repo krisskash/StreamScreen`).
+Unsigned PyInstaller programs are sometimes flagged by antivirus heuristics; if that worries you, run from source.
+
 ## Run from source
 1. `py -3.12 -m pip install -r requirements.txt`
 2. `run-twitch-screen.bat` (or `py -3.12 twitch_stream_screen.py [channel] [--setup]`)

@@ -39,6 +39,7 @@ py -3.12 -m PyInstaller --noconfirm --clean --onefile ^
   --exclude-module twitchAPI ^
   --exclude-module aiohttp ^
   --exclude-module tkinter ^
+  --noupx ^
   twitch_stream_screen.py
 
 if errorlevel 1 ( echo BUILD FAILED & pause & exit /b 1 )
