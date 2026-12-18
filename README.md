@@ -7,36 +7,57 @@ Livestream vitals and Twitch chat on a Turing Smart Screen 3.5" (rev A, 480x320)
 - Live chat with name colours, @mention highlight, first-time-chatter highlight,
   and sub / gift / raid / bits alerts
 
-**No Twitch login, no API keys, no accounts.** Chat is read anonymously; everything
-else comes from your local OBS. Viewer and follower counts are not shown because
-Twitch only provides them through its authenticated API.
+**Works with no Twitch login and no accounts.** Chat is read anonymously and everything else
+comes from your local OBS. Viewers and followers are optional: add your own free Twitch app keys
+(see below) to show them; otherwise those rows show chat stats.
 
 ## Screenshots
 Rendered with sample data (names and numbers are made up); the layout is exactly what the 480x320 screen shows.
 
-| Live | Offline / waiting for OBS |
-|------|---------------------------|
-| ![Live](docs/screenshot-live.png) | ![Offline](docs/screenshot-offline.png) |
+| With Twitch keys (viewers, followers) | No keys (chat stats) | Offline / waiting for OBS |
+|---|---|---|
+| ![Viewers](docs/screenshot-viewers.png) | ![Live](docs/screenshot-live.png) | ![Offline](docs/screenshot-offline.png) |
 
 ## Requirements
-Windows, Python 3.12, a Turing 3.5" rev A screen, and OBS with WebSocket enabled
-(Tools > WebSocket Server Settings, default port 4455).
+Windows, a Turing 3.5" rev A screen, and OBS with WebSocket enabled
+(OBS: Tools > WebSocket Server Settings, default port 4455). Python 3.12 only if you run from source.
 
-## Run
-1. `py -3.12 -m pip install -r requirements.txt`
-2. `run-twitch-screen.bat`
-3. Type your Twitch channel name (Enter reuses the last one; you can also pass it as an
-   argument). If OBS has a WebSocket password you are asked for it; it is never saved.
+## Quick start (exe)
+1. Download `TwitchStreamScreen.exe` from the [Releases](../../releases) page and put it in its own folder.
+2. Run it. The first start asks for your Twitch channel and, optionally, your own Twitch app keys
+   (it prints how to get them), then saves your answers to `streamscreen.ini` next to the exe.
+3. Later starts need no questions. Edit `streamscreen.ini` in Notepad to change anything, or run
+   the exe with `--setup` to go through the questions again.
 
+If OBS has a WebSocket password, the app asks for it the first time and saves it in the ini.
 Without OBS the screen still shows chat, with status OFFLINE.
 
-## Build an exe
-`build_exe.bat` -> `dist\TwitchStreamScreen.exe`. It contains no credentials.
+## Optional: viewers and followers
+Twitch only gives viewer and follower counts to apps with developer keys. They are free and stay on
+your computer, in `streamscreen.ini`:
+1. Open https://dev.twitch.tv/console/apps and log in (Twitch requires two-factor authentication).
+2. **Register Your Application**: any unique name, OAuth Redirect URL `http://localhost`,
+   Category *Application Integration*, Client Type *Confidential*.
+3. **Manage** your app, copy the **Client ID**, press **New Secret** and copy it.
+4. Enter them at the first-run questions, or paste them into `streamscreen.ini`.
 
-Network use: `irc.chat.twitch.tv:6697` (TLS, anonymous) and OBS on `localhost:4455`. Nothing else.
+With keys you get viewers, followers, new-follower alerts and Twitch's exact stream start time.
+Without them those rows show chat stats instead.
 
-Errors are logged to `twitch-screen-error.log`; the last channel is stored in
-`streamscreen-channel.txt` next to the exe.
+**Keep `streamscreen.ini` private.** It holds your secret in plain text (it is gitignored here).
+
+## Run from source
+1. `py -3.12 -m pip install -r requirements.txt`
+2. `run-twitch-screen.bat` (or `py -3.12 twitch_stream_screen.py [channel] [--setup]`)
+
+## Build the exe
+`build_exe.bat` -> `dist\TwitchStreamScreen.exe`. The exe contains no credentials; everything personal
+is in `streamscreen.ini`.
+
+Network use: `irc.chat.twitch.tv:6697` (TLS, anonymous) and OBS on `localhost:4455`. With your own keys
+it also calls `id.twitch.tv` and `api.twitch.tv`. Nothing else.
+
+Errors are logged to `twitch-screen-error.log` next to the exe.
 
 ## Credits and license
 StreamScreen is built on the work of **[turing-smart-screen-python](https://github.com/mathoudebine/turing-smart-screen-python)**

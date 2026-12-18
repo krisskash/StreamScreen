@@ -4,7 +4,8 @@ Twitch Stream Status Screen for Turing Smart Screen 3.5"
 =========================================================
 MOSS-inspired minimal black layout with:
   - Live status, bitrate, FPS, dropped frames, uptime and scene from OBS
-  - Chat stats: unique chatters and message count this session
+  - Viewers + followers when you add your own Twitch app keys (optional),
+    otherwise chat stats: unique chatters and message count
   - Bitrate / dropped frames turn yellow or red when the stream struggles
   - Live chat with Twitch name colours, @mention highlight, and
     sub / gift / raid / bits alerts in yellow
@@ -14,8 +15,9 @@ SETUP
 1. Only needs this file + res/fonts/roboto-mono.
 2. py -3.12 -m pip install -r requirements.txt
 3. py -3.12 twitch_stream_screen2_1.py   (or run-twitch-screen.bat)
-   You type your Twitch channel name; nothing else to set up. No Twitch login,
-   no API keys: chat is read anonymously and everything else comes from OBS.
+   The first start asks a few questions and saves them in streamscreen.ini.
+   No Twitch login needed: chat is read anonymously and everything else comes
+   from OBS. Optional: your own free Twitch app keys add viewers/followers.
 
 SCREEN LAYOUT  480 x 320  (REVERSE_LANDSCAPE)
 ----------------------------------------------
@@ -34,6 +36,7 @@ SCREEN LAYOUT  480 x 320  (REVERSE_LANDSCAPE)
 
 import time, sys, os, threading, socket, re
 import getpass
+import json, http.client, urllib.parse
 import atexit
 import signal
 import ctypes
@@ -247,17 +250,21 @@ def _install_shutdown_handlers():
 
 
 # ---------------------------------------------------------------------------
-# CONFIG  - nothing to set up. The channel name is typed at start-up; the OBS
-# WebSocket password (only if you set one) is asked for when OBS requires it,
-# or read from the OBS_PASSWORD environment variable. Nothing is stored except
-# the last channel name (streamscreen-channel.txt next to the exe).
+# CONFIG  - one file, streamscreen.ini, next to the exe. It is created by a
+# short first-run setup (run with --setup to redo it) and can be edited in
+# Notepad afterwards; restart the app to apply changes.
 # ---------------------------------------------------------------------------
-OBS_PASSWORD         = os.environ.get("OBS_PASSWORD", "")
+CONFIG_NAME          = "streamscreen.ini"
+TWITCH_CHANNEL       = ""    # "" = ask at start-up
+TWITCH_CLIENT_ID     = ""    # optional: only for viewers + followers
+TWITCH_CLIENT_SECRET = ""
 OBS_HOST             = "localhost"
 OBS_PORT             = 4455
+OBS_PASSWORD         = ""
 TARGET_BITRATE_KBPS  = 0     # 0 = auto (highest bitrate seen this stream)
 COM_PORT             = "AUTO"
 BRIGHTNESS           = 60    # 0-100
+POLL_INTERVAL        = 10    # seconds between Twitch API calls (keys mode)
 
 
 def _app_dir():
@@ -269,36 +276,175 @@ def _app_dir():
         return os.getcwd()
 
 
+def _config_path():
+    return os.path.join(_app_dir(), CONFIG_NAME)
+
+
 def _clean_channel(text):
     return re.sub(r"[^a-z0-9_]", "", text.strip().lstrip("#").lower())
 
 
-def _resolve_channel():
-    """Channel from the command line, else typed (Enter reuses the last one)."""
-    path = os.path.join(_app_dir(), "streamscreen-channel.txt")
-    if len(sys.argv) > 1 and _clean_channel(sys.argv[1]):
-        return _clean_channel(sys.argv[1])
-    last = ""
+INI_TEMPLATE = """\
+; StreamScreen settings. Edit with Notepad, then restart the app.
+; Run the app with --setup to go through the questions again.
+; This file can contain secrets in plain text - never share it or upload it.
+
+[twitch]
+; Channel to watch (lowercase, no #). Leave empty to be asked at every start.
+channel = {channel}
+; OPTIONAL: only needed to show viewers + followers. Leave both empty to show
+; chat stats (unique chatters, messages) instead.
+; How to get them:
+;   1. Go to https://dev.twitch.tv/console/apps and log in (Twitch requires 2FA).
+;   2. Register Your Application: any unique name, OAuth Redirect URL
+;      http://localhost, Category "Application Integration", Client Type "Confidential".
+;   3. Click Manage on your app: copy the Client ID, then press New Secret and copy it.
+client_id = {client_id}
+client_secret = {client_secret}
+
+[obs]
+host = {obs_host}
+port = {obs_port}
+; Only if OBS's WebSocket server has a password (OBS: Tools > WebSocket Server Settings).
+password = {obs_password}
+; Your stream bitrate in kbps. Bitrate turns yellow below 75% of it and red below 50%.
+; 0 = use the highest bitrate seen during this stream.
+target_bitrate_kbps = {target}
+
+[screen]
+com_port = {com_port}
+brightness = {brightness}
+"""
+
+
+def _save_config():
     try:
-        with open(path, encoding="utf-8") as f:
-            last = _clean_channel(f.read())
-    except OSError:
-        pass
-    prompt = f"Twitch channel to watch [{last}]: " if last else "Twitch channel to watch: "
-    while True:
+        with open(_config_path(), "w", encoding="utf-8") as f:
+            f.write(INI_TEMPLATE.format(
+                channel=TWITCH_CHANNEL, client_id=TWITCH_CLIENT_ID,
+                client_secret=TWITCH_CLIENT_SECRET, obs_host=OBS_HOST,
+                obs_port=OBS_PORT, obs_password=OBS_PASSWORD,
+                target=TARGET_BITRATE_KBPS, com_port=COM_PORT, brightness=BRIGHTNESS))
+        return True
+    except OSError as e:
+        print(f"WARNING: could not save {CONFIG_NAME}: {e}")
+        _log(f"could not save config: {e}")
+        return False
+
+
+def _read_config():
+    """Fill the settings above from streamscreen.ini. False if there is none."""
+    global TWITCH_CHANNEL, TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET, OBS_HOST, OBS_PORT
+    global OBS_PASSWORD, TARGET_BITRATE_KBPS, COM_PORT, BRIGHTNESS
+    import configparser
+    cp = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=None)
+    try:
+        if not cp.read(_config_path(), encoding="utf-8"):
+            return False
+    except (OSError, configparser.Error) as e:
+        print(f"WARNING: could not read {CONFIG_NAME}: {e}")
+        _log(f"could not read config: {e}")
+        return False
+
+    def get(sec, key, default=""):
+        return cp.get(sec, key, fallback=default).strip()
+
+    def num(sec, key, default, lo=None, hi=None):
         try:
-            ch = _clean_channel(input(prompt)) or last
-        except EOFError:
-            print("ERROR: no channel given")
-            _pause_before_exit()
-            sys.exit(1)
+            v = int(get(sec, key, str(default)))
+        except ValueError:
+            return default
+        if lo is not None and v < lo:
+            return default
+        return min(v, hi) if hi is not None else v
+
+    TWITCH_CHANNEL = _clean_channel(get("twitch", "channel"))
+    TWITCH_CLIENT_ID = get("twitch", "client_id")
+    TWITCH_CLIENT_SECRET = get("twitch", "client_secret")
+    OBS_HOST = get("obs", "host", "localhost") or "localhost"
+    OBS_PORT = num("obs", "port", 4455, 1, 65535)
+    OBS_PASSWORD = cp.get("obs", "password", fallback="").strip()
+    TARGET_BITRATE_KBPS = num("obs", "target_bitrate_kbps", 0, 0)
+    COM_PORT = get("screen", "com_port", "AUTO") or "AUTO"
+    BRIGHTNESS = num("screen", "brightness", 60, 0, 100)
+    return True
+
+
+def _ask(prompt, secret=False):
+    try:
+        return (getpass.getpass(prompt) if secret else input(prompt)).strip()
+    except (EOFError, KeyboardInterrupt):
+        print("\nSetup cancelled.")
+        _pause_before_exit()
+        sys.exit(1)
+
+
+SETUP_TEXT = """
+==================== First-time setup ====================
+Answers are saved in {name} next to this program.
+You can edit that file later, or run with --setup to redo this.
+
+1) Your Twitch channel name (the part after twitch.tv/).
+
+2) OPTIONAL - viewers + followers on the screen.
+   Twitch only gives these out to apps with free developer keys. Skip it
+   (press Enter) and the screen shows chat stats instead. To get keys:
+     a. Open https://dev.twitch.tv/console/apps and log in
+        (Twitch requires two-factor authentication for this).
+     b. Click "Register Your Application".
+          Name:                any unique name, e.g. MyStreamScreen
+          OAuth Redirect URLs: http://localhost
+          Category:            Application Integration
+          Client Type:         Confidential
+        then Create.
+     c. Click "Manage" on your new app. Copy the Client ID.
+        Press "New Secret" and copy the Client Secret.
+   The keys are only stored in {name} on your computer.
+==========================================================
+"""
+
+
+def _first_run_setup():
+    global TWITCH_CHANNEL, TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET
+    print(SETUP_TEXT.format(name=CONFIG_NAME))
+    while True:
+        ch = _clean_channel(_ask(f"Twitch channel [{TWITCH_CHANNEL}]: ") or TWITCH_CHANNEL)
         if ch:
             break
-    try:
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(ch + "\n")
-    except OSError:
-        pass
+    TWITCH_CHANNEL = ch
+    cid = _ask("Client ID (Enter to skip): ")
+    if cid:
+        csec = _ask("Client Secret (typing is hidden; Enter to skip): ", secret=True)
+        if csec:
+            TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET = cid, csec
+        else:
+            TWITCH_CLIENT_ID = TWITCH_CLIENT_SECRET = ""
+    else:
+        TWITCH_CLIENT_ID = TWITCH_CLIENT_SECRET = ""
+    if _save_config():
+        print(f"\nSaved to {_config_path()}\n")
+
+
+def _load_settings():
+    have = _read_config()
+    if not have or "--setup" in sys.argv[1:]:
+        _first_run_setup()
+
+
+def _resolve_channel():
+    """Channel from the command line, else the ini, else typed (and saved)."""
+    global TWITCH_CHANNEL
+    for a in sys.argv[1:]:
+        if not a.startswith("-") and _clean_channel(a):
+            return _clean_channel(a)
+    if TWITCH_CHANNEL:
+        return TWITCH_CHANNEL
+    while True:
+        ch = _clean_channel(_ask("Twitch channel to watch: "))
+        if ch:
+            break
+    TWITCH_CHANNEL = ch
+    _save_config()
     return ch
 
 
@@ -709,6 +855,150 @@ class OBSMonitor:
         return out
 
 
+# ============================================================================
+#  Twitch API  - plain HTTPS with one kept-alive connection (no twitchAPI /
+#  aiohttp / asyncio: far less RAM and CPU)
+# ============================================================================
+class TwitchMonitor:
+    API_HOST = "api.twitch.tv"
+
+    def __init__(self, cid, csec, channel):
+        self.channel = channel.lower()
+        self._cid    = cid
+        self._csec   = csec
+        self._token  = None
+        self._conn   = None
+        self._uid    = None
+        self._uid_for = None
+
+    def _new_token(self):
+        body = urllib.parse.urlencode({"client_id": self._cid,
+                                       "client_secret": self._csec,
+                                       "grant_type": "client_credentials"})
+        c = http.client.HTTPSConnection("id.twitch.tv", timeout=10)
+        try:
+            c.request("POST", "/oauth2/token", body,
+                      {"Content-Type": "application/x-www-form-urlencoded"})
+            r = c.getresponse()
+            data = json.loads(r.read() or b"{}")
+            if r.status != 200 or "access_token" not in data:
+                raise RuntimeError(f"Twitch login failed (HTTP {r.status}) - check client id/secret")
+            self._token = data["access_token"]
+        finally:
+            c.close()
+
+    def _get(self, path, params, _retry=True):
+        if self._token is None:
+            self._new_token()
+        url = f"/helix/{path}?{urllib.parse.urlencode(params, doseq=True)}"
+        headers = {"Client-Id": self._cid, "Authorization": f"Bearer {self._token}"}
+        try:
+            if self._conn is None:
+                self._conn = http.client.HTTPSConnection(self.API_HOST, timeout=10)
+            self._conn.request("GET", url, headers=headers)
+            r = self._conn.getresponse()
+            raw = r.read()
+        except (OSError, http.client.HTTPException):
+            # dropped keep-alive connection: reconnect once
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+            self._conn = None
+            if not _retry:
+                raise
+            return self._get(path, params, _retry=False)
+        if r.status == 401 and _retry:          # token expired
+            self._token = None
+            return self._get(path, params, _retry=False)
+        if r.status != 200:
+            raise RuntimeError(f"Twitch API {path}: HTTP {r.status}")
+        return json.loads(raw)
+
+    def connect(self):
+        self._new_token()
+        print("[twitch] Connected")
+
+    def get_status(self):
+        res = {"ok": False, "is_live": False, "viewers": 0, "started_at": None,
+               "followers": 0, "followers_ok": False}
+        if self._uid is None or self._uid_for != self.channel:
+            d = self._get("users", {"login": self.channel}).get("data") or []
+            if not d:
+                return res
+            self._uid, self._uid_for = d[0]["id"], self.channel
+        try:
+            f = self._get("channels/followers", {"broadcaster_id": self._uid, "first": 1})
+            res["followers"] = int(f.get("total", 0))
+            res["followers_ok"] = True
+        except Exception:
+            pass
+        s = self._get("streams", {"user_id": self._uid}).get("data") or []
+        if s:
+            res["is_live"] = True
+            res["viewers"] = int(s[0].get("viewer_count", 0))
+            res["started_at"] = s[0].get("started_at")
+        res["ok"] = True
+        return res
+
+
+class TwitchPoller(threading.Thread):
+    """One background loop for all Twitch API calls: live status, viewers,
+    followers, and new-follower alerts. Keeps the display loop from blocking."""
+
+    def __init__(self, twitch, chat, interval):
+        super().__init__(daemon=True)
+        self._twitch = twitch
+        self._chat = chat
+        self._interval = interval
+        self._lock = threading.Lock()
+        self._fails = 0
+        self._prev_followers = None   # None = no successful reading yet
+        self._data = {"ok": False, "is_live": False, "viewers": 0,
+                      "started_at": None, "followers": 0, "followers_ok": False,
+                      "api": True}
+
+    def latest(self):
+        with self._lock:
+            return dict(self._data)
+
+    def poll_once(self):
+        try:
+            st = self._twitch.get_status()
+        except Exception as e:
+            st = None
+            _console_info(f"[twitch] poll error: {e}")
+
+        if not st or not st.get("ok"):
+            self._fails += 1
+            if self._fails >= 3:           # API down for a while: stop claiming live
+                with self._lock:
+                    self._data["is_live"] = False
+            return
+
+        self._fails = 0
+        with self._lock:
+            followers = self._data["followers"]
+            if st["followers_ok"]:
+                followers = st["followers"]
+            self._data = dict(st, followers=followers, api=True)
+
+        if st["followers_ok"]:
+            cur = st["followers"]
+            # First good reading is the baseline; works from 0 followers too.
+            if self._prev_followers is not None and cur > self._prev_followers:
+                gained = cur - self._prev_followers
+                _console_info(f"[follow] New follower! ({self._prev_followers} -> {cur})")
+                text = "New follower!" if gained == 1 else f"{gained} new followers!"
+                self._chat.add({"kind": "alert", "label": "FOLLOW", "text": text})
+            self._prev_followers = cur
+
+    def run(self):
+        while not SHUTDOWN_EVENT.is_set():
+            self.poll_once()
+            SHUTDOWN_EVENT.wait(self._interval)
+
+
 def _uptime(started_at):
     if not started_at:
         return "--"
@@ -778,7 +1068,11 @@ def compose_frame(bg, tw, obs, chat, shift=(0, 0)):
     def text(x, y, s, col, size, path=FONT_MONO):
         d.text((x + dx, y + dy), s, font=_font(path, size), fill=col)
 
-    is_live = bool(obs.get("connected") and obs.get("streaming"))
+    # OBS connected -> its stream state (instant). Otherwise the Twitch API (if keys given).
+    if obs.get("connected"):
+        is_live = bool(obs.get("streaming"))
+    else:
+        is_live = bool(tw.get("is_live"))
 
     # ── Left panel ────────────────────────────────────────────────────────
     text(6, LEFT_LABEL_Y, "STATUS", GRAY_LT, FONT_SIZE_L)
@@ -810,13 +1104,16 @@ def compose_frame(bg, tw, obs, chat, shift=(0, 0)):
 
     fps = obs.get("fps", 0)
     stats = [
-        ("Chatters",  _fc(tw.get("chatters", 0)), WHITE),
-        ("Messages",  _fc(tw.get("messages", 0)), WHITE),
+        *((("Viewers",   _fc(tw.get("viewers", 0)) if is_live else "-", WHITE),
+           ("Followers", _fc(tw.get("followers", 0)), WHITE)) if tw.get("api") else
+          (("Chatters",  _fc(tw.get("chatters", 0)), WHITE),
+           ("Messages",  _fc(tw.get("messages", 0)), WHITE))),
         ("Bitrate",   f"{br/1000:.1f}Mbs" if is_live and br else "--", br_col),
         ("FPS",       f"{fps:.0f}" if obs.get("connected") and fps else "--", WHITE),
         ("Dropped",   drop_txt, drop_col),
-        # Counted from when this app first saw OBS streaming.
-        ("Uptime",    _uptime(obs.get("live_since")) if is_live else "--", WHITE),
+        # Twitch's start time is exact (keys mode); otherwise count from when
+        # this app first saw OBS streaming.
+        ("Uptime",    _uptime(tw.get("started_at") or obs.get("live_since")) if is_live else "--", WHITE),
         ("Scene",     obs.get("scene") or "--", WHITE),
     ]
     y = LEFT_CONTENT_Y + 22
@@ -973,9 +1270,12 @@ class TuringScreen:
 #  Main
 # ============================================================================
 def main():
+    global OBS_PASSWORD
     _setup_console_ui()
     _install_shutdown_handlers()
     atexit.register(cleanup_display)
+
+    _load_settings()
 
     bg = create_background()
 
@@ -983,8 +1283,11 @@ def main():
     obs.connect()
     if not obs.ok and obs.needs_password:
         try:
-            obs.set_password(getpass.getpass("OBS WebSocket password (Enter to skip): "))
+            OBS_PASSWORD = getpass.getpass("OBS WebSocket password (Enter to skip): ").strip()
+            obs.set_password(OBS_PASSWORD)
             obs.connect()
+            if obs.ok and OBS_PASSWORD:
+                _save_config()
         except (EOFError, KeyboardInterrupt):
             pass
 
@@ -993,6 +1296,16 @@ def main():
 
     chat = ChatListener(channel)
     chat.start()
+
+    poller = None
+    if TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET:
+        twitch = TwitchMonitor(TWITCH_CLIENT_ID, TWITCH_CLIENT_SECRET, channel)
+        try:
+            twitch.connect()
+            poller = TwitchPoller(twitch, chat, POLL_INTERVAL)
+        except Exception as e:
+            print(f"Twitch keys rejected ({e}).\nContinuing without viewers/followers; fix them in {CONFIG_NAME} or run with --setup.")
+            _log(f"Twitch API login failed: {e}")
 
     try:
         lcd = TuringScreen(COM_PORT)
@@ -1007,6 +1320,10 @@ def main():
         print("3. Try unplugging and replugging the USB cable")
         _pause_before_exit()
         sys.exit(1)
+
+    if poller:
+        poller.poll_once()          # first data before the first frame
+        poller.start()
 
     pusher = FramePusher(lcd)
     obs_data = {}
@@ -1025,8 +1342,11 @@ def main():
                 last_obs = now
 
             try:
-                chatters, messages = chat.stats()
-                tw_data = {"chatters": chatters, "messages": messages}
+                if poller:
+                    tw_data = poller.latest()
+                else:
+                    chatters, messages = chat.stats()
+                    tw_data = {"chatters": chatters, "messages": messages}
                 # Only redraw when something shown could have changed
                 # (new data, new chat, or the uptime minute ticking over).
                 inputs = (repr(sorted(tw_data.items())), repr(sorted(obs_data.items())),
