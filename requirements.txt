@@ -1,0 +1,4 @@
+obsws-python
+pyserial
+Pillow
+pyinstaller   # build only
